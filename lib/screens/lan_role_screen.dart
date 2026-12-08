@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart'; // Обязательно добавьте
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as status;
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+
+import '../models/game_state.dart'; // Импортируем модель
 
 class LanRoleScreen extends StatefulWidget {
   const LanRoleScreen({super.key});
@@ -44,9 +47,21 @@ class _LanRoleScreenState extends State<LanRoleScreen> {
   Future<void> _getHostIp() async {
     final info = NetworkInfo();
     final ip = await info.getWifiIP();
-    setState(() {
-      _hostIp = ip ?? 'Нет Wi-Fi';
-    });
+    if (mounted) {
+      setState(() {
+        _hostIp = ip ?? 'Нет Wi-Fi';
+      });
+    }
+  }
+
+  // Вспомогательный метод для перевода текста в ключ роли
+  String _mapRoleToKey(String role) {
+    switch (role) {
+      case 'Человек': return 'human';
+      case 'Гибрид': return 'hybrid';
+      case 'Культист': return 'cultist';
+      default: return 'unknown';
+    }
   }
 
   // --- ЛОГИКА ХОСТА ---
@@ -66,7 +81,7 @@ class _LanRoleScreenState extends State<LanRoleScreen> {
 
           socket.listen((data) {}, onDone: () {
             _connectedClients.remove(socket);
-            setState(() {});
+            if (mounted) setState(() {});
           });
         }
       });
@@ -85,16 +100,26 @@ class _LanRoleScreenState extends State<LanRoleScreen> {
       return;
     }
 
+    final gameState = context.read<GameState>();
+
+    // Берем роли в зависимости от количества игроков в приложении
     final roles = ['Человек', 'Человек', 'Гибрид', 'Культист'];
     roles.shuffle();
 
     for (int i = 0; i < _connectedClients.length; i++) {
       final role = i < roles.length ? roles[i] : 'Человек';
-      _connectedClients[i].add(jsonEncode({'role': role}));
+
+      // 1. Автоматически проставляем роль в GameState Хоста
+      if (i < gameState.players.length) {
+        gameState.setRole(i, _mapRoleToKey(role));
+      }
+
+      // 2. Отправляем роль и индекс игрока клиенту
+      _connectedClients[i].add(jsonEncode({'role': role, 'playerIndex': i}));
     }
 
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Роли отправлены!')),
+      const SnackBar(content: Text('Роли отправлены и записаны в список игроков!')),
     );
   }
 
@@ -104,20 +129,32 @@ class _LanRoleScreenState extends State<LanRoleScreen> {
     if (ip.isEmpty) return;
 
     try {
-      // Если отсканировали QR, там будет полный URL (ws://...)
       final url = ip.startsWith('ws://') ? ip : 'ws://$ip:8080';
       _channel = WebSocketChannel.connect(Uri.parse(url));
 
       _channel!.stream.listen((message) {
+        if (!mounted) return;
+
         final data = jsonDecode(message);
+        final role = data['role'];
+        final playerIndex = data['playerIndex'] ?? 0;
+
+        // Автоматически проставляем роль в GameState Клиента
+        final gameState = context.read<GameState>();
+        if (playerIndex < gameState.players.length) {
+          gameState.setRole(playerIndex, _mapRoleToKey(role));
+        }
+
         setState(() {
-          _myRole = data['role'];
+          _myRole = role;
         });
-        _showRoleDialog(_myRole);
+        _showRoleDialog(role);
       }, onDone: () {
-        setState(() {
-          _myRole = 'Соединение закрыто';
-        });
+        if (mounted) {
+          setState(() {
+            _myRole = 'Соединение закрыто';
+          });
+        }
       });
 
       setState(() {
@@ -141,7 +178,7 @@ class _LanRoleScreenState extends State<LanRoleScreen> {
 
     if (result != null) {
       _ipController.text = result;
-      _connectToHost(result); // Автоматически подключаемся
+      _connectToHost(result);
     }
   }
 
@@ -293,7 +330,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       body: MobileScanner(
         controller: controller,
         onDetect: (capture) {
-          if (_isScanned) return; // Защита от двойного срабатывания
+          if (_isScanned) return;
 
           final List<Barcode> barcodes = capture.barcodes;
           for (final barcode in barcodes) {
@@ -301,7 +338,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
             if (code != null) {
               _isScanned = true;
               controller.stop();
-              Navigator.pop(context, code); // Возвращаем результат
+              Navigator.pop(context, code);
               break;
             }
           }
